@@ -6,12 +6,41 @@ import (
 	_ "embed"
 	"fmt"
 	"github.com/kabochadonut/coloric"
+	"math/rand/v2"
 	"os"
 	"strings"
 )
 
 //go:embed allowed.txt
-var allowedGuesses []byte
+var allowedTxt []byte
+
+//go:embed answers.txt
+var answersTxt string
+
+func getAnswers() []string {
+	cleaned := strings.ReplaceAll(strings.TrimSpace(answersTxt), "\r\n", "\n")
+	if cleaned != "" {
+		return strings.Split(cleaned, "\n")
+	}
+	return []string{"terds"}
+}
+
+func validGuess(target []byte) bool {
+	for line := range bytes.SplitSeq(allowedTxt, []byte("\n")) {
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		if bytes.Equal(line, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func getRandomWord(words []string) string {
+	if len(words) == 0 {
+		return ""
+	}
+	return words[rand.IntN(len(words))]
+}
 
 func main() {
 	p := tea.NewProgram(initialModel())
@@ -30,7 +59,16 @@ type line struct {
 type board struct {
 	lines []line
 }
+type GameState uint8
+
+const (
+	StatePlaying = iota
+	StateWin
+	StateLoss
+)
+
 type config struct {
+	gameState  GameState
 	alphaState AlphabetState
 	colors     []*coloric.Color
 	targetWord string
@@ -50,6 +88,7 @@ func initialModel() model {
 	}
 	return model{
 		cfg: config{
+			gameState:  StatePlaying,
 			alphaState: 0,
 			colors: []*coloric.Color{
 				cUnknown,
@@ -57,7 +96,7 @@ func initialModel() model {
 				cPresent,
 				cCorrect,
 			},
-			targetWord: "storm",
+			targetWord: getRandomWord(getAnswers()),
 		},
 		board: board{
 			lines: lines,
@@ -67,19 +106,15 @@ func initialModel() model {
 }
 
 func (m model) Init() tea.Cmd {
-	// Just return `nil`, which means "no I/O right now, please."
 	return nil
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 
-	// Is it a key press?
 	case tea.KeyPressMsg:
 
 		s := msg.String()
-		//		fmt.Println(s)
-		// Cool, what was the actual key pressed?
 		currentLine := m.board.lines[m.currentGuess]
 		switch s {
 		case "ctrl+c", "esc":
@@ -91,28 +126,40 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 		case "enter":
-			if !m.board.lines[m.currentGuess].submit([]byte(m.cfg.targetWord), &m.cfg.alphaState) {
-				m.currentGuess++
+			if m.cfg.gameState == StatePlaying {
+				if m.board.lines[m.currentGuess].current == 5 && validGuess(m.board.lines[m.currentGuess].chars) {
+					if !m.board.lines[m.currentGuess].submit([]byte(m.cfg.targetWord), &m.cfg.alphaState) {
+						m.currentGuess++
+						if m.currentGuess == 6 {
+							m.currentGuess--
+							m.cfg.gameState = StateLoss
+						}
+					} else {
+						m.cfg.gameState = StateWin
+					}
+				}
+			} else {
+				m = initialModel()
 			}
-		}
-		if len(s) == 1 && s[0] >= 'a' && s[0] <= 'z' {
-			if currentLine.current < 5 {
-				currentLine.chars[currentLine.current] = s[0]
-				m.board.lines[m.currentGuess].current++
-				break
+		default:
+			if len(s) == 1 && s[0] >= 'a' && s[0] <= 'z' {
+				if currentLine.current < 5 {
+					currentLine.chars[currentLine.current] = s[0]
+					m.board.lines[m.currentGuess].current++
+					break
+				}
 			}
 		}
 	}
-
-	// Return the updated model to the Bubble Tea runtime for processing.
-	// Note that we're not returning a command.
 	return m, nil
 }
 
 func (m model) View() tea.View {
 	// The header
-	s := "What should we buy at the market?\n\n"
 	var b strings.Builder
+	b.WriteString("\n\n   ")
+	b.WriteString(m.cfg.colors[0].String(" Wordle "))
+	b.WriteString("\n\n")
 	for i, line := range m.board.lines {
 		if i == m.currentGuess {
 			b.WriteString(line.renderPrevious(m.cfg.colors))
@@ -122,6 +169,9 @@ func (m model) View() tea.View {
 			b.WriteString(line.renderPrevious(m.cfg.colors))
 		}
 		b.WriteRune('\n')
+	}
+	if m.cfg.gameState == StateLoss {
+		b.WriteString(renderTargetWord(m.cfg.targetWord))
 	}
 	b.WriteRune('\n')
 	keys := getKeyLayout()
@@ -138,10 +188,14 @@ func (m model) View() tea.View {
 			b.WriteRune(' ')
 		}
 	}
-	s += fmt.Sprintf("%d", m.cfg.alphaState) // The footer
-	b.WriteString(cFaint.String("\n\nesc: quit.\n"))
-
-	// Send the UI for rendering
+	switch m.cfg.gameState {
+	case StatePlaying:
+		b.WriteString(cFaint.String("\n\nesc: quit.\n"))
+	case StateLoss:
+		b.WriteString(cFaint.String("\n\nOut of guesses - enter: play again or esc: quit.\n"))
+	case StateWin:
+		b.WriteString(cFaint.String("\n\nYou win! -> enter: play again or esc: quit.\n"))
+	}
 	return tea.NewView(b.String())
 }
 
@@ -207,6 +261,14 @@ func (l line) render() string {
 	var b strings.Builder
 	for _, ch := range l.chars {
 		StyleChar(&b, ch, cUnknown)
+	}
+	return b.String()
+}
+
+func renderTargetWord(word string) string {
+	var b strings.Builder
+	for _, ch := range word {
+		StyleChar(&b, byte(ch), cReveal)
 	}
 	return b.String()
 }
